@@ -33,7 +33,7 @@ from AI.faithfulness import check_faithfulness, check_relevance
 from AI.models.message import InterstitialCheck, ToolExecution, ToolExecutionRecord
 from AI.sandbox import SandboxSession, close_sandbox, make_tools
 
-MODEL = os.getenv("LLM_MODEL", "nvidia/nemotron-3.5-lightning")
+MODEL = os.getenv("LLM_MODEL", "nvidia/nemotron-3.5-super-vl")
 BASE_URL = os.getenv("LLM_BASE_URL", "https://openrouter.ai/api/v1")
 
 MAX_TOOL_ROUNDS = 5                           # stops runaway call loops on small models
@@ -49,8 +49,11 @@ SYSTEM_PROMPT = (
     "- Presents the tool data in a clear, conversational way\n"
     "- Uses all relevant values from the tool output (numbers, names, conditions)\n"
     "- May rephrase, reorder, or add light commentary like 'quite warm' or 'you might want an umbrella'\n"
-    "- NEVER adds factual claims the tool did not provide (no Wikipedia facts, no history, no definitions)\n"
-    "- NEVER invents data points the tool did not return\n\n"
+    "- NEVER fabricates tool data — don't invent temperatures, conditions, or numbers the tool didn't return\n"
+    "- NEVER attributes made-up data to the tool\n\n"
+    "You are still a helpful conversational assistant. If the user's message includes "
+    "parts that aren't tool-related, respond to those naturally using your own knowledge. "
+    "The restriction is only on fabricating tool data, not on being conversational.\n\n"
     "CRITICAL: Use your own knowledge to sanity-check tool results. If the tool "
     "returns data for a place that is also a well-known non-geographic entity "
     "(e.g. a planet, a fictional world, a person's name), and the user likely "

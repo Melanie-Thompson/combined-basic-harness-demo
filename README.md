@@ -17,7 +17,7 @@ Combined demo: AI agent harness with plan-and-execute LangGraph agent, tool publ
 ## Architecture
 
 ```
-Client  ->  FastAPI (/chat, /packages)  ->  LangGraph plan-and-execute  ->  OpenRouter (nvidia/nemotron-3.5-lightning)
+Client  ->  FastAPI (/chat, /packages)  ->  LangGraph plan-and-execute  ->  OpenRouter (nvidia/nemotron-3.5-super-vl)
                                                    |                                  ^
                                              Direct tool execution                    |
                                              (compile + exec from registry)     Context Manager
