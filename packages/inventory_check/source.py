@@ -3,7 +3,8 @@ def inventory_check(user_id: str = "", check_missing: bool = False) -> str:
     import urllib.parse
     import json
 
-    base = "http://localhost:8001"
+    import os
+    base = os.environ.get("WASHROOM_API_URL", "http://localhost:8001")
 
     if check_missing:
         params = {}

@@ -48,7 +48,9 @@ def image_classify(visual_description: str) -> str:
 
     # Fetch the ingestion workflow DAG from the washroom API
     try:
-        url = "http://localhost:8001/v1/workflows/receipt_ingestion"
+        import os
+        _api = os.environ.get("WASHROOM_API_URL", "http://localhost:8001")
+        url = f"{_api}/v1/workflows/receipt_ingestion"
         with urllib.request.urlopen(url, timeout=5) as resp:
             workflow = json.loads(resp.read())
     except Exception:

@@ -2,7 +2,8 @@ def product_create(name: str, category: str, price_pence: int, description: str 
     import urllib.request
     import json
 
-    base = "http://localhost:8001"
+    import os
+    base = os.environ.get("WASHROOM_API_URL", "http://localhost:8001")
     payload = json.dumps({
         "name": name,
         "category": category,

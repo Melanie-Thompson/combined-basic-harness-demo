@@ -4,7 +4,8 @@ def product_lookup(query: str, category: str = "") -> str:
     import json
     from difflib import SequenceMatcher
 
-    base = "http://localhost:8001"
+    import os
+    base = os.environ.get("WASHROOM_API_URL", "http://localhost:8001")
     params = {"is_active": "true"}
     if category:
         params["category"] = category

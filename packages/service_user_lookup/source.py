@@ -3,7 +3,8 @@ def service_user_lookup(query: str) -> str:
     import json
     from difflib import SequenceMatcher
 
-    base = "http://localhost:8001"
+    import os
+    base = os.environ.get("WASHROOM_API_URL", "http://localhost:8001")
     url = f"{base}/v1/service-users?is_active=true"
 
     try:

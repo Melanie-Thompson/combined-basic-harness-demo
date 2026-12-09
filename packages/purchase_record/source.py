@@ -2,7 +2,8 @@ def purchase_record(user_id: str, items: str, purchased_by: str, notes: str = ""
     import urllib.request
     import json
 
-    base = "http://localhost:8001"
+    import os
+    base = os.environ.get("WASHROOM_API_URL", "http://localhost:8001")
 
     try:
         item_list = json.loads(items)

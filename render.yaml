@@ -15,5 +15,9 @@ services:
         value: Qwen/Qwen3.5-9B
       - key: LLM_BASE_URL
         value: https://api.together.ai/v1
+      - key: WASHROOM_API_URL
+        sync: false
+      - key: PACKAGE_API
+        sync: false
       - key: PYTHON_VERSION
         value: "3.13"
