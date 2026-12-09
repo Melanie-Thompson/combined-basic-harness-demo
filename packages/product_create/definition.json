@@ -1,0 +1,39 @@
+{
+  "name": "product_create",
+  "description": "Add a new product to the washroom products catalog. Use when a product isn't found during receipt processing or when manually adding stock items.",
+  "inputSchema": {
+    "type": "object",
+    "properties": {
+      "name": {
+        "type": "string",
+        "description": "Product name — e.g. 'NHS Prescription', 'Dove Shampoo'"
+      },
+      "category": {
+        "type": "string",
+        "description": "Product category: hair_care, oral_care, skin_care, shaving, hygiene, medical, other"
+      },
+      "price_pence": {
+        "type": "integer",
+        "description": "Default price in pence — e.g. 990 for £9.90"
+      },
+      "description": {
+        "type": "string",
+        "description": "Optional product description"
+      }
+    },
+    "required": ["name", "category", "price_pence"]
+  },
+  "kind": "commit",
+  "placement": "remote",
+  "requires_confirmation": true,
+  "capabilities": [
+    {
+      "kind": "network",
+      "target": "localhost:8001"
+    }
+  ],
+  "tunnel": {
+    "base_url": "http://localhost:8001",
+    "allowed_hosts": ["localhost"]
+  }
+}

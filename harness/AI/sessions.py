@@ -103,6 +103,12 @@ def _langchain_to_models(messages: list[BaseMessage]) -> list[AnyMessage]:
             ))
 
         elif role == "tool":
+            if '"plan"' in content and '"workflow"' in content:
+                tool_call_id = getattr(msg, "tool_call_id", None)
+                result.append(ModelToolMessage(
+                    content=content,
+                    tool_call_id=tool_call_id,
+                ))
             continue
 
         elif role == "system":

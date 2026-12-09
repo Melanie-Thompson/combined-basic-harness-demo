@@ -1,0 +1,27 @@
+{
+  "name": "product_delete",
+  "description": "Remove a product from the washroom products catalog. The product is soft-deleted (deactivated) and will no longer appear in searches.",
+  "inputSchema": {
+    "type": "object",
+    "properties": {
+      "product_id": {
+        "type": "string",
+        "description": "The product ID to delete"
+      }
+    },
+    "required": ["product_id"]
+  },
+  "kind": "commit",
+  "placement": "remote",
+  "requires_confirmation": true,
+  "capabilities": [
+    {
+      "kind": "network",
+      "target": "localhost:8001"
+    }
+  ],
+  "tunnel": {
+    "base_url": "http://localhost:8001",
+    "allowed_hosts": ["localhost"]
+  }
+}

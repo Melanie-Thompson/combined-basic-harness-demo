@@ -10,6 +10,7 @@ Two-stage verification pipeline:
 """
 
 from datetime import datetime, timedelta, timezone
+import json
 import logging
 import re
 from typing import Callable
@@ -147,6 +148,53 @@ _CHECKERS: dict[str, Callable[[str, str], bool]] = {
     "temporal": _check_temporal,
 }
 
+# Structured list extraction — detects "  - name — details" patterns in tool output
+_LIST_ITEM_RE = re.compile(
+    r"^\s{1,4}-\s+(.+?)\s*(?:—|--|—)\s+",
+    re.MULTILINE,
+)
+_LIST_COUNT_RE = re.compile(
+    r"\((\d+)\s+(?:record|item|product|user|match|result)\(?s?\)?\)",
+    re.IGNORECASE,
+)
+_LIST_FOUND_COUNT_RE = re.compile(
+    r"(?:Found|Showing)\s+(\d+)\s+matching",
+    re.IGNORECASE,
+)
+
+MAX_LIST_COMPLETENESS_ITEMS = 20
+
+
+def _extract_list_items(tool_output: str) -> list[tuple[str, str]] | None:
+    """Extract identifiers from structured list output for completeness checking.
+
+    Returns None if the output doesn't have a recognisable list structure.
+    For small lists (≤ MAX_LIST_COMPLETENESS_ITEMS), returns exact assertions
+    for each item identifier so the faithfulness check can verify the LLM
+    didn't silently drop entries.
+    """
+    items = _LIST_ITEM_RE.findall(tool_output)
+    if not items:
+        return None
+
+    if len(items) > MAX_LIST_COMPLETENESS_ITEMS:
+        return None
+
+    assertions: list[tuple[str, str]] = []
+
+    count_match = _LIST_COUNT_RE.search(tool_output) or _LIST_FOUND_COUNT_RE.search(tool_output)
+    if count_match:
+        assertions.append((count_match.group(1), "numeric"))
+
+    for raw_id in items:
+        name = raw_id.strip()
+        # Strip trailing parentheticals like "(Room 7)" to get the core name
+        core = re.sub(r"\s*\([^)]*\)\s*$", "", name).strip()
+        if core and len(core) > 1:
+            assertions.append((core, "exact"))
+
+    return assertions if assertions else None
+
 
 def _tda_follow_up(
     user_message: str,
@@ -169,6 +217,67 @@ def _tda_follow_up(
     except Exception as exc:
         log.warning("TDA follow-up check failed: %s", exc)
         return False
+
+
+_PROMPT_LEAK_PATTERNS = [
+    re.compile(r"\bTOOL:\s*\w+", re.IGNORECASE),
+    re.compile(r"\bASK USER:", re.IGNORECASE),
+    re.compile(r"\bEXTRACT:", re.IGNORECASE),
+    re.compile(r"\bRESPOND:", re.IGNORECASE),
+    re.compile(r"\bBRANCH:", re.IGNORECASE),
+    re.compile(r"NOT FOUND\s*→", re.IGNORECASE),
+    re.compile(r"FOUND\s*→", re.IGNORECASE),
+    re.compile(r'"plan"\s*:\s*\['),
+    re.compile(r'"instruction"\s*:'),
+    re.compile(r'"workflow_steps"\s*:'),
+    re.compile(r"Execute this plan step by step", re.IGNORECASE),
+    re.compile(r"Do NOT skip steps or jump ahead", re.IGNORECASE),
+    re.compile(r"For ASK USER steps", re.IGNORECASE),
+    re.compile(r"For TOOL steps", re.IGNORECASE),
+    re.compile(r"For EXTRACT steps", re.IGNORECASE),
+]
+
+
+def check_prompt_leak(text: str) -> list[str]:
+    """Scan text for leaked internal plan/instruction patterns.
+
+    Returns a list of matched pattern descriptions. Empty list means clean.
+    """
+    if not text:
+        return []
+    leaks = []
+    for pattern in _PROMPT_LEAK_PATTERNS:
+        match = pattern.search(text)
+        if match:
+            leaks.append(f"prompt_leak:{match.group()[:40]}")
+    return leaks
+
+
+def scrub_prompt_leak(text: str) -> str:
+    """Remove leaked plan/instruction content from text meant for the user.
+
+    For JSON tool results, strips internal fields. For free text, strips
+    lines matching plan-step patterns.
+    """
+    try:
+        data = json.loads(text)
+        if isinstance(data, dict):
+            _internal = {"plan", "instruction", "instructions", "internal_plan", "workflow_steps"}
+            redacted = {k: v for k, v in data.items() if k not in _internal}
+            if len(redacted) < len(data):
+                return json.dumps(redacted)
+            return text
+    except (json.JSONDecodeError, TypeError, ValueError):
+        pass
+
+    _line_pattern = re.compile(
+        r"^[ \t]*\d*\.?\s*(?:TOOL|ASK USER|EXTRACT|RESPOND|BRANCH|END):.*$"
+        r"|^[ \t]+(?:NOT FOUND|FOUND)\s*→.*$",
+        re.MULTILINE,
+    )
+    cleaned = _line_pattern.sub("", text)
+    cleaned = re.sub(r"\n{3,}", "\n\n", cleaned).strip()
+    return cleaned
 
 
 def check_relevance(
@@ -242,15 +351,21 @@ def check_faithfulness(
     ai_text: str,
     records: list[ToolExecutionRecord],
     custom_extractors: dict[str, Extractor] | None = None,
+    user_context: str = "",
 ) -> dict[str | None, FaithfulnessResult]:
     """Evaluate faithfulness for each tool execution record against the final AI response.
 
     Can be invoked directly by both runtime guardrails and `run_benchmark`
     to guarantee identical verification behavior across CI and production.
+
+    ``user_context`` is additional text (e.g. the user's message or image
+    description) whose entities are legitimate for the model to reference
+    and should not be flagged as hallucinations.
     """
     results: dict[str | None, FaithfulnessResult] = {}
     cleaned_response = (ai_text or "").strip()
     all_tool_output = " ".join((r.tool_output or "") for r in records).lower()
+    all_known_context = all_tool_output + " " + user_context.lower()
 
     for record in records:
         tool_out = (record.tool_output or "").strip()
@@ -292,30 +407,58 @@ def check_faithfulness(
                     contained = False
                     mismatches.append(f"{kind}:{value}")
         else:
-            # Fallback for dynamic MCP tools without registered extractors
-            if score < SEMANTIC_THRESHOLD:
-                contained = False
-                mismatches.append(f"semantic:{score:.2f}<{SEMANTIC_THRESHOLD}")
-
-        # Entity hallucination check: if the response attributes tool data
-        # to entities not present in the tool output, flag it.
-        # Extract capitalized words/phrases from response that look like
-        # proper nouns (cities, names) and verify they appear in tool output.
-        response_entities = set(re.findall(r'\b([A-Z][a-z]{2,})\b', cleaned_response))
-        hallucinated = [e for e in response_entities if e.lower() not in all_tool_output
-                        and e.lower() not in ('the', 'weather', 'currently', 'conditions',
-                                               'here', 'both', 'all')]
-        if hallucinated:
-            # Only flag if the hallucinated entities look like they're being
-            # attributed data (followed by colon, number, or temperature)
-            for entity in hallucinated:
-                pattern = re.compile(
-                    rf'\b{re.escape(entity)}\b[^.]*?(?:\d|°|fair|sunny|cloudy|rain|overcast|clear)',
-                    re.IGNORECASE,
-                )
-                if pattern.search(cleaned_response):
+            # Structured list completeness — catches missing items in small lists
+            list_assertions = _extract_list_items(tool_out)
+            if list_assertions is not None:
+                for value, kind in list_assertions:
+                    checker = _CHECKERS.get(kind, _check_exact)
+                    if not checker(str(value), cleaned_response):
+                        contained = False
+                        mismatches.append(f"list_{kind}:{value}")
+            else:
+                # Fallback for dynamic MCP tools without registered extractors
+                # or structured list output. When user_context is provided
+                # (workflow mode), check against the combined context since the
+                # response legitimately references multiple sources.
+                effective_score = score
+                if user_context and score < SEMANTIC_THRESHOLD:
+                    combined = tool_out + " " + user_context
+                    effective_score = semantic_similarity(combined, cleaned_response)
+                if effective_score < SEMANTIC_THRESHOLD:
                     contained = False
-                    mismatches.append(f"hallucinated_entity:{entity}")
+                    mismatches.append(f"semantic:{effective_score:.2f}<{SEMANTIC_THRESHOLD}")
+
+        # Entity hallucination check: only for weather/location tools where
+        # the LLM might invent cities or attribute data to wrong places.
+        # Skip for inventory, product, and service user tools — those produce
+        # structured data with IDs, dates, and quantities that trigger false
+        # positives on common English words.
+        _WEATHER_TOOLS = {"weather_fetch", "geocode"}
+        if record.tool_name in _WEATHER_TOOLS:
+            response_entities: set[str] = set()
+            for m in re.finditer(r'\b([A-Z][a-z]{2,})\b', cleaned_response):
+                word = m.group(1)
+                start = m.start()
+                if start == 0:
+                    continue
+                preceding = cleaned_response[:start].rstrip()
+                if preceding and preceding[-1] in '.!?:;\n':
+                    continue
+                response_entities.add(word)
+
+            hallucinated = [
+                e for e in response_entities
+                if e.lower() not in all_known_context
+            ]
+            if hallucinated:
+                for entity in hallucinated:
+                    pattern = re.compile(
+                        rf'\b{re.escape(entity)}\b[^.]*?(?:\d|°|fair|sunny|cloudy|rain|overcast|clear)',
+                        re.IGNORECASE,
+                    )
+                    if pattern.search(cleaned_response):
+                        contained = False
+                        mismatches.append(f"hallucinated_entity:{entity}")
 
         results[record.tool_call_id] = FaithfulnessResult(
             semantic_score=score,

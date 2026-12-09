@@ -1,0 +1,17 @@
+{
+  "name": "image_classify",
+  "description": "Classify an uploaded image as a receipt, product photo, or irrelevant. Call this FIRST when the user uploads an image. Pass your visual description of what you see in the image.",
+  "inputSchema": {
+    "type": "object",
+    "properties": {
+      "visual_description": {
+        "type": "string",
+        "description": "Your description of what you see in the uploaded image — e.g. 'a receipt from Tesco showing shampoo and soap' or 'a bottle of hand wash with a blue label'"
+      }
+    },
+    "required": ["visual_description"]
+  },
+  "kind": "processor",
+  "placement": "remote",
+  "capabilities": []
+}

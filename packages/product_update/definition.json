@@ -1,0 +1,47 @@
+{
+  "name": "product_update",
+  "description": "Update an existing product in the washroom products catalog. Can change name, category, price, description, or active status.",
+  "inputSchema": {
+    "type": "object",
+    "properties": {
+      "product_id": {
+        "type": "string",
+        "description": "The product ID to update"
+      },
+      "name": {
+        "type": "string",
+        "description": "New product name"
+      },
+      "category": {
+        "type": "string",
+        "description": "New category: hair_care, oral_care, skin_care, shaving, hygiene, medical, other"
+      },
+      "price_pence": {
+        "type": "integer",
+        "description": "New default price in pence"
+      },
+      "description": {
+        "type": "string",
+        "description": "New product description"
+      },
+      "is_active": {
+        "type": "boolean",
+        "description": "Set to false to deactivate the product"
+      }
+    },
+    "required": ["product_id"]
+  },
+  "kind": "commit",
+  "placement": "remote",
+  "requires_confirmation": true,
+  "capabilities": [
+    {
+      "kind": "network",
+      "target": "localhost:8001"
+    }
+  ],
+  "tunnel": {
+    "base_url": "http://localhost:8001",
+    "allowed_hosts": ["localhost"]
+  }
+}

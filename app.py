@@ -17,7 +17,7 @@ import gradio as gr
 
 PORT = int(os.getenv("PORT", "7860"))
 
-from main import app as fastapi_app
+from harness.main import app as fastapi_app
 
 @spaces.GPU(duration=60)
 def _gpu_noop():

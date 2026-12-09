@@ -1,0 +1,39 @@
+{
+  "name": "purchase_record",
+  "description": "Record a purchase of washroom products for a service user. Requires the user ID, product IDs with quantities, and who made the purchase. Validates against the user's budget.",
+  "inputSchema": {
+    "type": "object",
+    "properties": {
+      "user_id": {
+        "type": "string",
+        "description": "Service user ID"
+      },
+      "items": {
+        "type": "string",
+        "description": "JSON array of items: [{\"product_id\": \"...\", \"quantity\": 1, \"unit_price_pence\": 150}]"
+      },
+      "purchased_by": {
+        "type": "string",
+        "description": "Name or ID of the person making the purchase"
+      },
+      "notes": {
+        "type": "string",
+        "description": "Optional notes — e.g. 'from receipt scan'"
+      }
+    },
+    "required": ["user_id", "items", "purchased_by"]
+  },
+  "kind": "commit",
+  "placement": "remote",
+  "requires_confirmation": true,
+  "capabilities": [
+    {
+      "kind": "network",
+      "target": "localhost:8001"
+    }
+  ],
+  "tunnel": {
+    "base_url": "http://localhost:8001",
+    "allowed_hosts": ["localhost"]
+  }
+}

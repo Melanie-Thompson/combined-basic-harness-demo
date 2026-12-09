@@ -3,7 +3,7 @@ services:
     name: agent-harness
     runtime: python
     buildCommand: pip install .
-    startCommand: uvicorn main:app --host 0.0.0.0 --port $PORT
+    startCommand: uvicorn harness.main:app --host 0.0.0.0 --port $PORT
     envVars:
       - key: TOGETHER_API_KEY
         sync: false

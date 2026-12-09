@@ -1,0 +1,30 @@
+{
+  "name": "product_lookup",
+  "description": "Search the washroom products catalog by name or category. Returns matching products with prices and stock info.",
+  "inputSchema": {
+    "type": "object",
+    "properties": {
+      "query": {
+        "type": "string",
+        "description": "Product name, brand, or category to search for — e.g. 'shampoo', 'oral care', 'Dove soap'"
+      },
+      "category": {
+        "type": "string",
+        "description": "Optional category filter: hair_care, oral_care, skin_care, shaving, hygiene"
+      }
+    },
+    "required": ["query"]
+  },
+  "kind": "fetch",
+  "placement": "remote",
+  "capabilities": [
+    {
+      "kind": "network",
+      "target": "localhost:8001"
+    }
+  ],
+  "tunnel": {
+    "base_url": "http://localhost:8001",
+    "allowed_hosts": ["localhost"]
+  }
+}

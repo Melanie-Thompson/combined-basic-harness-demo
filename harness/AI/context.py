@@ -1,9 +1,13 @@
 """TDA-based context management — persistent homology for topic clustering,
-with archival and rehydration of pruned clusters."""
+with archival and rehydration of pruned clusters.
 
-import json
+Tool results stored in Redis (tool_ctx:*) are loaded and injected into
+the clustering pipeline so the TDA scores based on actual tool data,
+not 200-char compact references."""
+
 import logging
 import os
+import re
 
 import gudhi
 import numpy as np
@@ -19,8 +23,13 @@ log = logging.getLogger("context")
 
 DEFAULT_MAX_TOKENS = 32_768
 REHYDRATION_THRESHOLD = 0.5
+TOOL_RESULT_MAX_EMBED = 1000
 
 _clusters_adapter = TypeAdapter(list[ArchivedCluster])
+
+_CONTEXT_REF_RE = re.compile(
+    r"stored in context:([a-zA-Z0-9_-]+)]"
+)
 
 
 class ContextManager:
@@ -36,6 +45,10 @@ class ContextManager:
         if not history:
             return history
 
+        tool_results = await self._load_tool_results()
+
+        history = self._expand_compact_refs(history, tool_results)
+
         token_count = count_messages(history)
         if token_count <= self.max_tokens:
             return history
@@ -45,9 +58,12 @@ class ContextManager:
             token_count, self.max_tokens,
         )
 
+        tool_msgs = self._build_tool_messages(tool_results)
+        augmented = list(history) + tool_msgs
+
         texts = [
-            m.content if isinstance(m.content, str) else str(m.content)
-            for m in history
+            self._text_for_embedding(m)
+            for m in augmented
         ]
         query_vec = embed([query])[0]
         all_vecs = embed(texts)
@@ -58,9 +74,9 @@ class ContextManager:
         )
 
         if rehydrated_messages:
-            history = list(history) + rehydrated_messages
+            augmented = augmented + rehydrated_messages
             rehydrated_texts = [
-                m.content if isinstance(m.content, str) else str(m.content)
+                self._text_for_embedding(m)
                 for m in rehydrated_messages
             ]
             rehydrated_vecs = embed(rehydrated_texts)
@@ -68,18 +84,97 @@ class ContextManager:
 
         clusters = self._cluster(all_vecs)
         scored = self._score_clusters(clusters, all_vecs, query_vec)
-        selected, overflow = self._pack(scored, history)
+        selected, overflow = self._pack(scored, augmented)
 
         if overflow:
-            await self._archive(overflow, all_vecs, history)
+            await self._archive(overflow, all_vecs, augmented)
 
-        selected.sort(key=lambda m: history.index(m) if m in history else len(history))
+        selected.sort(
+            key=lambda m: augmented.index(m) if m in augmented else len(augmented)
+        )
 
         log.info(
-            "context: %d messages selected, %d clusters archived",
-            len(selected), len(overflow),
+            "context: %d messages selected (%d tool results loaded), %d clusters archived",
+            len(selected), len(tool_results), len(overflow),
         )
         return selected
+
+    async def _load_tool_results(self) -> dict[str, str]:
+        """Load all tool results from Redis for this session.
+
+        Returns a mapping of call_id → full result text.
+        """
+        entries = await redis_store.list_tool_results(self.session_id)
+        results: dict[str, str] = {}
+        for entry in entries:
+            cid = entry.get("call_id", "")
+            result = entry.get("result", "")
+            if cid and result:
+                results[cid] = result
+        if results:
+            log.info("loaded %d tool results from Redis for TDA", len(results))
+        return results
+
+    def _expand_compact_refs(
+        self, history: list[BaseMessage], tool_results: dict[str, str]
+    ) -> list[BaseMessage]:
+        """Replace compact 200-char references in AI messages with full tool data.
+
+        Scans AI message content for 'stored in context:{call_id}' patterns
+        and substitutes the full result from Redis when available.
+        """
+        if not tool_results:
+            return history
+        expanded: list[BaseMessage] = []
+        for msg in history:
+            if msg.type != "ai":
+                expanded.append(msg)
+                continue
+            content = msg.content if isinstance(msg.content, str) else str(msg.content)
+            match = _CONTEXT_REF_RE.search(content)
+            if not match:
+                expanded.append(msg)
+                continue
+            call_id = match.group(1)
+            full_result = tool_results.get(call_id)
+            if full_result is None:
+                expanded.append(msg)
+                continue
+            from langchain_core.messages import AIMessage as LCAIMessage
+            new_content = _CONTEXT_REF_RE.sub(
+                f"full tool output: {full_result[:2000]}]", content
+            )
+            kwargs: dict = {"content": new_content}
+            if hasattr(msg, "tool_calls") and msg.tool_calls:
+                kwargs["tool_calls"] = msg.tool_calls
+            if hasattr(msg, "additional_kwargs"):
+                kwargs["additional_kwargs"] = msg.additional_kwargs
+            expanded.append(LCAIMessage(**kwargs))
+        return expanded
+
+    def _build_tool_messages(
+        self, tool_results: dict[str, str]
+    ) -> list[BaseMessage]:
+        """Create synthetic ToolMessages from Redis results for TDA embedding.
+
+        These participate in clustering so the TDA can score tool data
+        by relevance to the current query. Texts are capped at
+        TOOL_RESULT_MAX_EMBED chars to keep embedding cost bounded.
+        """
+        from langchain_core.messages import ToolMessage as LCToolMessage
+        msgs: list[BaseMessage] = []
+        for call_id, result in tool_results.items():
+            msgs.append(LCToolMessage(
+                content=result[:TOOL_RESULT_MAX_EMBED],
+                tool_call_id=call_id,
+            ))
+        return msgs
+
+    @staticmethod
+    def _text_for_embedding(msg: BaseMessage) -> str:
+        if isinstance(msg.content, str):
+            return msg.content
+        return str(msg.content)
 
     def is_follow_up(
         self,

@@ -1,0 +1,30 @@
+{
+  "name": "inventory_check",
+  "description": "Check a service user's current washroom product inventory, or find products that are running low / missing across all users.",
+  "inputSchema": {
+    "type": "object",
+    "properties": {
+      "user_id": {
+        "type": "string",
+        "description": "Service user ID to check inventory for. Omit to check missing products across all users."
+      },
+      "check_missing": {
+        "type": "boolean",
+        "description": "If true, return products below minimum stock threshold instead of full inventory"
+      }
+    },
+    "required": []
+  },
+  "kind": "fetch",
+  "placement": "remote",
+  "capabilities": [
+    {
+      "kind": "network",
+      "target": "localhost:8001"
+    }
+  ],
+  "tunnel": {
+    "base_url": "http://localhost:8001",
+    "allowed_hosts": ["localhost"]
+  }
+}

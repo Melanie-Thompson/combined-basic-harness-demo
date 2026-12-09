@@ -1,5 +1,8 @@
 """FastAPI transport layer.  uvicorn main:app --reload --port 8000"""
 
+import dotenv
+dotenv.load_dotenv()
+
 import asyncio
 import json
 import logging
@@ -74,41 +77,100 @@ _SESSION_COOKIE = "harness_session"
 _pending_confirmations: dict[str, asyncio.Future] = {}
 
 
-def _load_packages_from_registry(harness_registry: PackageRegistry) -> int:
-    """Load packages from the bundled API registry into the harness registry."""
-    from api.registry import PackageRegistry as APIRegistry
-    from api.signing import KeyStore
+_ROOT_DIR = Path(__file__).parent.parent
 
-    key_store = KeyStore()
-    api_registry = APIRegistry(key_store=key_store)
-    count = api_registry.load_all()
-    if count == 0:
-        log.info("no packages found in bundled API registry")
-        return 0
+
+EXTERNAL_PACKAGE_API = os.getenv("PACKAGE_API", "http://localhost:8001")
+
+
+async def _fetch_remote_packages(harness_registry: PackageRegistry) -> int:
+    """Fetch and install packages from the external package API."""
+    import httpx
 
     installed = 0
-    for pkg_info in api_registry.list_packages():
-        name = pkg_info["definition"]["name"]
-        manifest_data = api_registry.get_manifest(name)
-        if manifest_data is None:
+    try:
+        async with httpx.AsyncClient(base_url=EXTERNAL_PACKAGE_API, timeout=10.0) as client:
+            resp = await client.get("/v1/packages")
+            resp.raise_for_status()
+            listing = resp.json()
+
+            for pkg_info in listing.get("packages", []):
+                name = pkg_info["name"]
+                try:
+                    manifest_resp = await client.get(f"/v1/packages/{name}/manifest")
+                    manifest_resp.raise_for_status()
+                    manifest_data = manifest_resp.json()
+
+                    sig = None
+                    if manifest_data.get("signature"):
+                        sig = PackageSignature(**manifest_data["signature"])
+
+                    manifest = PackageManifest(
+                        definition=manifest_data["definition"],
+                        source_code=manifest_data["source_code"],
+                        signature=sig,
+                        publisher=manifest_data.get("publisher", ""),
+                    )
+                    harness_registry.install(manifest)
+                    installed += 1
+                    log.info("installed remote package '%s' from %s", name, EXTERNAL_PACKAGE_API)
+                except Exception as e:
+                    log.warning("failed to install remote package '%s': %s", name, e)
+    except Exception as e:
+        log.warning("could not reach package API at %s: %s", EXTERNAL_PACKAGE_API, e)
+
+    return installed
+
+
+def _load_packages_from_registry(harness_registry: PackageRegistry) -> int:
+    """Load packages from the bundled API registry and local packages dir."""
+    try:
+        from code_to_agent_api.api.registry import PackageRegistry as APIRegistry
+        from code_to_agent_api.api.signing import KeyStore
+    except ImportError:
+        log.info("no bundled API registry module — skipping local package load")
+        return 0
+
+    key_store = KeyStore(keys_dir=_ROOT_DIR / "code_to_agent_api" / "keys")
+    package_dirs = [
+        _ROOT_DIR / "code_to_agent_api" / "packages",
+        _ROOT_DIR / "packages",
+    ]
+
+    installed = 0
+    for pkg_dir in package_dirs:
+        if not pkg_dir.is_dir():
+            continue
+        api_registry = APIRegistry(packages_dir=pkg_dir, key_store=key_store)
+        count = api_registry.load_all()
+        if count == 0:
             continue
 
-        sig = None
-        if manifest_data.get("signature"):
-            sig = PackageSignature(**manifest_data["signature"])
+        for pkg_info in api_registry.list_packages():
+            name = pkg_info["definition"]["name"]
+            if name in harness_registry.tools_by_name:
+                log.info("skipping local package '%s' — already installed from remote", name)
+                continue
+            manifest_data = api_registry.get_manifest(name)
+            if manifest_data is None:
+                continue
 
-        manifest = PackageManifest(
-            definition=manifest_data["definition"],
-            source_code=manifest_data["source_code"],
-            signature=sig,
-            publisher=manifest_data.get("publisher", ""),
-        )
-        try:
-            harness_registry.install(manifest)
-            installed += 1
-            log.info("installed package '%s' from bundled registry", name)
-        except ValueError as e:
-            log.warning("failed to install '%s': %s", name, e)
+            sig = None
+            if manifest_data.get("signature"):
+                sig = PackageSignature(**manifest_data["signature"])
+
+            manifest = PackageManifest(
+                definition=manifest_data["definition"],
+                source_code=manifest_data["source_code"],
+                signature=sig,
+                publisher=manifest_data.get("publisher", ""),
+            )
+            try:
+                harness_registry.install(manifest)
+                installed += 1
+                log.info("installed package '%s' from %s", name, pkg_dir.name)
+            except ValueError as e:
+                log.warning("failed to install '%s': %s", name, e)
 
     return installed
 
@@ -118,10 +180,12 @@ async def lifespan(_app: FastAPI):
     global _session_id, _registry
     await redis_store.connect()
     _registry = PackageRegistry()
-    installed = _load_packages_from_registry(_registry)
+    remote_count = await _fetch_remote_packages(_registry)
+    local_count = _load_packages_from_registry(_registry)
     inspect_tools(registry=_registry)
     _session_id = sessions.new_session_id()
-    log.info("session %s initialised (%d tools from API)", _session_id, installed)
+    log.info("session %s initialised (%d remote + %d local tools)",
+             _session_id, remote_count, local_count)
     yield
     if _registry:
         discarded = _registry.discard_all_external()
@@ -146,7 +210,7 @@ app.add_middleware(
 
 # ── Mount bundled API sub-app ─────────────────────────────────────────────
 try:
-    from main_api import app as api_app
+    from code_to_agent_api.main_api import app as api_app
     app.mount("/api", api_app)
     log.info("mounted bundled API at /api")
 except ImportError:
@@ -157,17 +221,19 @@ _frontend_dir = Path(__file__).parent / "frontend"
 if _frontend_dir.is_dir():
     from fastapi.responses import FileResponse
 
+    _no_cache = {"Cache-Control": "no-cache, no-store, must-revalidate"}
+
     @app.get("/")
     async def serve_index():
-        return FileResponse(_frontend_dir / "index.html")
+        return FileResponse(_frontend_dir / "index.html", headers=_no_cache)
 
     @app.get("/style.css")
     async def serve_css():
-        return FileResponse(_frontend_dir / "style.css", media_type="text/css")
+        return FileResponse(_frontend_dir / "style.css", media_type="text/css", headers=_no_cache)
 
     @app.get("/app.js")
     async def serve_js():
-        return FileResponse(_frontend_dir / "app.js", media_type="application/javascript")
+        return FileResponse(_frontend_dir / "app.js", media_type="application/javascript", headers=_no_cache)
 
 
 def sse(payload: dict | str, event: str | None = None) -> str:
@@ -251,6 +317,7 @@ async def logout(request: Request):
 class AgentChatRequest(BaseModel):
     prompt: str
     conversation_id: str | None = None
+    image: str | None = None
 
 
 @app.post("/agent/chat")
@@ -271,33 +338,67 @@ async def agent_chat(req: AgentChatRequest, request: Request):
         tool_args: dict | None = None
         start_ms = time.monotonic()
 
-        try:
-            async for evt in stream_reply(
-                req.prompt,
-                history=history,
-                turn_messages=turn_messages,
-                session_id=conversation_id,
-                registry=_registry,
-            ):
-                evt_type = evt.get("type", "")
-                if evt_type == "token":
-                    yield sse({"token": evt["token"]}, event="token")
-                    current_text += evt["token"]
-                elif evt_type == "tool_call":
-                    actual_tool = evt["tool"]
-                    tool_args = evt.get("args")
-                    yield sse({"tool": evt["tool"], "args": evt["args"]}, event="tool_call")
-                elif evt_type == "tool_result":
-                    tool_output += evt.get("result", "") + "\n"
-                    yield sse({"tool": evt["tool"], "result": evt["result"]}, event="tool_result")
-                elif evt_type == "tool_blocked":
-                    actual_blocked = True
-                    current_text = evt.get("reason", "")
-                    yield sse({"reason": evt["reason"], "stage": "relevance", "tool": evt.get("tool", ""), "category": "irrelevant"}, event="blocked")
+        max_retries = 2
+        for attempt in range(1, max_retries + 1):
+            try:
+                async for evt in stream_reply(
+                    req.prompt,
+                    history=history,
+                    turn_messages=turn_messages,
+                    session_id=conversation_id,
+                    registry=_registry,
+                    image_data_url=req.image,
+                ):
+                    evt_type = evt.get("type", "")
+                    if evt_type == "token":
+                        yield sse({"token": evt["token"]}, event="token")
+                        current_text += evt["token"]
+                    elif evt_type == "tool_call":
+                        actual_tool = evt["tool"]
+                        tool_args = evt.get("args")
+                        yield sse({"tool": evt["tool"], "args": evt["args"]}, event="tool_call")
+                        yield sse({"step": evt["tool"], "status": "running"}, event="workflow_step")
+                    elif evt_type == "tool_result":
+                        tool_output += evt.get("result", "") + "\n"
+                        yield sse({"tool": evt["tool"], "result": evt["result"]}, event="tool_result")
+                        yield sse({"step": evt["tool"], "status": "completed"}, event="workflow_step")
+                    elif evt_type == "confirm_prompt":
+                        yield sse({
+                            "question": evt.get("question", ""),
+                            "options": evt.get("options", ["Yes", "No"]),
+                        }, event="confirm_prompt")
+                    elif evt_type == "select_prompt":
+                        yield sse({
+                            "question": evt.get("question", ""),
+                            "options": evt.get("options", []),
+                        }, event="select_prompt")
+                    elif evt_type == "workflow_plan":
+                        yield sse({"steps": evt["steps"], "completed": evt.get("completed", [])}, event="workflow_plan")
+                    elif evt_type == "tool_blocked":
+                        actual_blocked = True
+                        current_text = evt.get("reason", "")
+                        yield sse({"reason": evt["reason"], "stage": "relevance", "tool": evt.get("tool", ""), "category": "irrelevant"}, event="blocked")
+                break
 
-        except Exception as exc:
-            log.exception("agent chat stream failed")
-            yield sse({"error": str(exc)}, event="error")
+            except (BrokenPipeError, ConnectionResetError, ConnectionError, OSError) as exc:
+                from AI.graph import _reset_llm_on_connection_error
+                _reset_llm_on_connection_error()
+                if attempt < max_retries:
+                    log.warning("connection error (attempt %d/%d), retrying: %s", attempt, max_retries, exc)
+                    current_text = ""
+                    actual_tool = None
+                    tool_output = ""
+                    tool_args = None
+                    turn_messages.clear()
+                    await asyncio.sleep(0.5)
+                    continue
+                log.exception("agent chat stream failed after %d attempts", max_retries)
+                yield sse({"error": str(exc)}, event="error")
+
+            except Exception as exc:
+                log.exception("agent chat stream failed")
+                yield sse({"error": str(exc)}, event="error")
+                break
 
         latency_ms = (time.monotonic() - start_ms) * 1000
 
@@ -562,54 +663,6 @@ async def _build_tda_snapshot() -> dict:
     except Exception as e:
         log.warning("TDA snapshot failed: %s", e)
         return _empty
-
-
-# ── Original /chat endpoint (kept for backwards compat) ───────────────────
-
-class ChatRequest(BaseModel):
-    message: str
-    system: str | None = None
-
-
-@app.post("/chat")
-async def chat(req: ChatRequest) -> StreamingResponse:
-    history = await sessions.load(_session_id)
-    turn_messages: list[BaseMessage] = []
-    deltas: list[str] = []
-
-    kwargs: dict = {"history": history, "turn_messages": turn_messages, "session_id": _session_id, "registry": _registry}
-    if req.system is not None:
-        kwargs["system"] = req.system
-
-    error: Exception | None = None
-    try:
-        async for evt in stream_reply(req.message, **kwargs):
-            if evt.get("type") == "token":
-                deltas.append(evt["token"])
-    except Exception as exc:
-        log.exception("stream failed")
-        error = exc
-
-    if turn_messages:
-        await sessions.save(_session_id, history + turn_messages)
-
-    async def events():
-        yield sse({"session_id": _session_id})
-        if error:
-            yield sse({"error": f"{type(error).__name__}: {error}"})
-        else:
-            for d in deltas:
-                yield sse({"delta": d})
-        yield sse("[DONE]")
-
-    return StreamingResponse(
-        events(),
-        media_type="text/event-stream",
-        headers={
-            "Cache-Control": "no-cache",
-            "X-Accel-Buffering": "no",
-        },
-    )
 
 
 # ── Tools ──────────────────────────────────────────────────────────────────
@@ -906,6 +959,28 @@ async def context_clear():
     """Clear tool context for the current session."""
     try:
         count = await redis_store.clear_tool_context(_session_id)
+        return {"cleared": count, "session_id": _session_id}
+    except Exception as e:
+        return {"error": str(e)}
+
+
+# ── Workflow step log ────────────────────────────────────────────────────
+
+@app.get("/workflow/log")
+async def workflow_log():
+    """Get the workflow step log for the current session."""
+    try:
+        entries = await redis_store.get_workflow_log(_session_id)
+        return {"session_id": _session_id, "steps": entries}
+    except Exception as e:
+        return {"error": str(e)}
+
+
+@app.delete("/workflow/log")
+async def workflow_log_clear():
+    """Clear the workflow step log for the current session."""
+    try:
+        count = await redis_store.clear_workflow_log(_session_id)
         return {"cleared": count, "session_id": _session_id}
     except Exception as e:
         return {"error": str(e)}

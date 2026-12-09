@@ -1,0 +1,34 @@
+{
+  "name": "inventory_restock",
+  "description": "Add products to a service user's inventory. Used after recording a purchase to update stock levels.",
+  "inputSchema": {
+    "type": "object",
+    "properties": {
+      "user_id": {
+        "type": "string",
+        "description": "Service user ID"
+      },
+      "items": {
+        "type": "string",
+        "description": "JSON array of items: [{\"product_id\": \"...\", \"quantity\": 1}]"
+      },
+      "restocked_by": {
+        "type": "string",
+        "description": "Name or ID of the person restocking"
+      }
+    },
+    "required": ["user_id", "items", "restocked_by"]
+  },
+  "kind": "commit",
+  "placement": "remote",
+  "capabilities": [
+    {
+      "kind": "network",
+      "target": "localhost:8001"
+    }
+  ],
+  "tunnel": {
+    "base_url": "http://localhost:8001",
+    "allowed_hosts": ["localhost"]
+  }
+}

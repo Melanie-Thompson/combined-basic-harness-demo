@@ -120,6 +120,99 @@ async def list_tool_results(session_id: str) -> list[dict]:
     return results
 
 
+# ── Workflow step log ────────────────────────────────────────────────────
+
+WORKFLOW_PREFIX = "workflow"
+CURSOR_PREFIX = "workflow_cursor"
+
+
+def _workflow_key(session_id: str) -> str:
+    return f"{WORKFLOW_PREFIX}:{session_id}"
+
+
+async def log_workflow_step(
+    session_id: str,
+    workflow_id: str,
+    step_id: str,
+    step_type: str,
+    status: str,
+    detail: str = "",
+) -> None:
+    """Append a workflow step event to the session's workflow log."""
+    import time
+    entry = json.dumps({
+        "workflow_id": workflow_id,
+        "step_id": step_id,
+        "step_type": step_type,
+        "status": status,
+        "detail": detail[:500],
+        "ts": time.time(),
+    })
+    key = _workflow_key(session_id)
+    if _redis is not None:
+        await _redis.rpush(key, entry)
+        await _redis.expire(key, SESSION_TTL)
+    else:
+        _memory_lists.setdefault(key, []).append(entry)
+
+
+async def get_workflow_log(session_id: str) -> list[dict]:
+    key = _workflow_key(session_id)
+    if _redis is not None:
+        raw_entries = await _redis.lrange(key, 0, -1)
+    else:
+        raw_entries = _memory_lists.get(key, [])
+    return [json.loads(e) for e in raw_entries]
+
+
+async def clear_workflow_log(session_id: str) -> int:
+    key = _workflow_key(session_id)
+    if _redis is not None:
+        length = await _redis.llen(key)
+        await _redis.delete(key)
+        return length
+    else:
+        entries = _memory_lists.pop(key, [])
+        return len(entries)
+
+
+# ── Workflow cursor persistence ───────────────────────────────────────────
+
+
+def _cursor_key(session_id: str) -> str:
+    return f"{CURSOR_PREFIX}:{session_id}"
+
+
+async def save_workflow_cursor(
+    session_id: str, dag: dict, current_node: str, category: str | None = None,
+) -> None:
+    value = json.dumps({"dag": dag, "current_node": current_node, "category": category})
+    key = _cursor_key(session_id)
+    if _redis is not None:
+        await _redis.set(key, value, ex=SESSION_TTL)
+    else:
+        _memory[key] = value
+
+
+async def load_workflow_cursor(session_id: str) -> dict | None:
+    key = _cursor_key(session_id)
+    if _redis is not None:
+        raw = await _redis.get(key)
+    else:
+        raw = _memory.get(key)
+    if raw is None:
+        return None
+    return json.loads(raw)
+
+
+async def clear_workflow_cursor(session_id: str) -> None:
+    key = _cursor_key(session_id)
+    if _redis is not None:
+        await _redis.delete(key)
+    else:
+        _memory.pop(key, None)
+
+
 async def clear_tool_context(session_id: str) -> int:
     index_key = _tool_ctx_index_key(session_id)
     if _redis is not None:

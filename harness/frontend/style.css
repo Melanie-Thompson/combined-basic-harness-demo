@@ -338,6 +338,131 @@ input.dev-otp-code {
   display: none;
 }
 
+/* ===== DAG PANEL ===== */
+.dag-panel {
+  flex-shrink: 0;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-secondary);
+  overflow: hidden;
+  transition: max-height 0.2s;
+}
+
+.dag-panel.hidden { display: none; }
+
+.dag-panel.collapsed .dag-container { display: none; }
+.dag-panel.collapsed { border-bottom-color: var(--border); }
+
+.dag-panel-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 12px;
+  border-bottom: 1px solid var(--border);
+}
+
+.dag-title {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 2px;
+  color: var(--text-secondary);
+  text-transform: uppercase;
+}
+
+.dag-collapse-btn {
+  background: none;
+  border: 1px solid var(--border);
+  color: var(--text-dim);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  padding: 0 6px;
+  cursor: pointer;
+}
+
+.dag-collapse-btn:hover { color: var(--accent); border-color: var(--accent); }
+
+.dag-container {
+  display: flex;
+  align-items: flex-start;
+  gap: 0;
+  padding: 10px 12px 12px;
+  overflow-x: auto;
+  min-height: 60px;
+}
+
+.dag-node {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  flex-shrink: 0;
+  min-width: 0;
+}
+
+.dag-node-box {
+  padding: 4px 10px;
+  border: 1px solid var(--border);
+  background: var(--bg-primary);
+  font-size: 10px;
+  font-family: var(--font-mono);
+  color: var(--text-dim);
+  white-space: nowrap;
+  max-width: 160px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  position: relative;
+  transition: all 0.2s;
+}
+
+.dag-node-box.dag-type-tool { border-left: 2px solid var(--text-secondary); }
+.dag-node-box.dag-type-ask { border-left: 2px solid #3388ff; }
+.dag-node-box.dag-type-extract { border-left: 2px solid #b07aa1; }
+.dag-node-box.dag-type-branch { border-left: 2px solid var(--warning); }
+.dag-node-box.dag-type-respond { border-left: 2px solid #76b7b2; }
+.dag-node-box.dag-type-sub { border-left: 2px solid var(--text-dim); font-size: 9px; opacity: 0.7; }
+
+.dag-node-box.dag-completed {
+  border-color: var(--accent);
+  color: var(--accent);
+  box-shadow: var(--glow);
+}
+
+.dag-node-box.dag-active {
+  border-color: var(--warning);
+  color: var(--warning);
+  box-shadow: 0 0 8px rgba(255, 170, 0, 0.4);
+  animation: dag-pulse 1.5s infinite;
+}
+
+.dag-node-box.dag-blocked {
+  border-color: var(--danger);
+  color: var(--danger);
+  box-shadow: 0 0 6px rgba(255, 51, 51, 0.3);
+}
+
+@keyframes dag-pulse {
+  0%, 100% { box-shadow: 0 0 6px rgba(255, 170, 0, 0.3); }
+  50% { box-shadow: 0 0 12px rgba(255, 170, 0, 0.6); }
+}
+
+.dag-node-label {
+  font-size: 8px;
+  color: var(--text-dim);
+  margin-top: 2px;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+}
+
+.dag-arrow {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  padding: 0 2px;
+  color: var(--border);
+  font-size: 10px;
+  margin-top: 2px;
+}
+
+.dag-arrow.dag-arrow-done { color: var(--accent); }
+
 /* ===== MESSAGES ===== */
 .msg {
   max-width: 720px;
@@ -377,6 +502,135 @@ input.dev-otp-code {
   font-size: 11px;
   padding: 4px 12px;
   border-color: var(--border);
+}
+
+/* ===== CONFIRM PROMPT ===== */
+.msg-confirm {
+  align-self: flex-start;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-bright);
+  box-shadow: var(--glow);
+  padding: 12px 16px;
+  max-width: 480px;
+  width: fit-content;
+}
+
+.confirm-question {
+  color: var(--text-primary);
+  font-size: 13px;
+  margin-bottom: 10px;
+  line-height: 1.4;
+}
+
+.confirm-buttons {
+  display: flex;
+  gap: 8px;
+}
+
+.confirm-btn {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  padding: 6px 20px;
+  border: 1px solid var(--accent);
+  background: transparent;
+  color: var(--accent);
+  cursor: pointer;
+  transition: all 0.15s;
+}
+
+.confirm-btn:hover:not(:disabled) {
+  background: var(--accent);
+  color: var(--text-inverse);
+  box-shadow: var(--glow);
+}
+
+.confirm-btn-deny {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+.confirm-btn-deny:hover:not(:disabled) {
+  background: var(--danger);
+  color: var(--text-inverse);
+  box-shadow: 0 0 6px rgba(255, 51, 51, 0.3);
+}
+
+.confirm-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.confirm-btn.selected {
+  opacity: 1;
+  font-weight: bold;
+}
+
+.confirm-btn:not(.confirm-btn-deny).selected {
+  background: var(--accent);
+  color: var(--text-inverse);
+}
+
+.confirm-btn-deny.selected {
+  background: var(--danger);
+  color: var(--text-inverse);
+}
+
+/* ===== EXPIRED PROMPTS ===== */
+.msg-confirm.expired {
+  opacity: 0.4;
+  border-color: var(--border);
+  box-shadow: none;
+  position: relative;
+}
+
+.msg-confirm.expired::after {
+  content: 'EXPIRED';
+  position: absolute;
+  top: 6px;
+  right: 10px;
+  font-size: 8px;
+  font-weight: 700;
+  letter-spacing: 1.5px;
+  color: var(--text-dim);
+  border: 1px solid var(--border);
+  padding: 1px 5px;
+}
+
+.msg-confirm.expired .confirm-btn,
+.msg-confirm.expired .select-dropdown {
+  opacity: 0.5;
+  cursor: not-allowed;
+  border-color: var(--border);
+  color: var(--text-dim);
+}
+
+/* ===== SELECT DROPDOWN ===== */
+.select-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.select-dropdown {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  padding: 6px 10px;
+  border: 1px solid var(--accent);
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  cursor: pointer;
+  min-width: 200px;
+  max-width: 320px;
+}
+
+.select-dropdown:focus {
+  outline: 1px solid var(--accent);
+  box-shadow: var(--glow);
+}
+
+.select-dropdown:disabled {
+  opacity: 0.4;
+  cursor: default;
 }
 
 /* ===== TOOL CARDS ===== */
@@ -605,6 +859,49 @@ input.dev-otp-code {
 #chat-input::placeholder {
   color: var(--text-dim);
 }
+
+#camera-btn {
+  padding: 6px 8px;
+  background: transparent;
+  color: var(--text-secondary);
+  border: 1px solid var(--border);
+  cursor: pointer;
+  align-self: flex-end;
+  transition: all 0.1s;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+#camera-btn:hover {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
+.image-preview {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border);
+  border-bottom: none;
+}
+.image-preview.hidden { display: none; }
+.image-preview img {
+  max-height: 80px;
+  max-width: 200px;
+  border-radius: 4px;
+  object-fit: cover;
+}
+#image-preview-remove {
+  background: none;
+  border: none;
+  color: var(--text-dim);
+  font-size: 18px;
+  cursor: pointer;
+  padding: 2px 6px;
+}
+#image-preview-remove:hover { color: var(--error, #e55); }
 
 #send-btn {
   padding: 8px 20px;
@@ -1557,4 +1854,49 @@ input.dev-otp-code {
   margin-top: 4px;
   white-space: pre-wrap;
   word-break: break-word;
+}
+
+/* ===== MOBILE ===== */
+@media (max-width: 768px) {
+  .redis-panel,
+  .eval-panel,
+  .log-panel {
+    display: none;
+  }
+
+  .main-content {
+    width: 100%;
+  }
+
+  .chat-header {
+    padding: 8px 12px;
+  }
+
+  .chat-header h2 {
+    font-size: 14px;
+  }
+
+  .message-list {
+    padding: 10px;
+  }
+
+  .msg {
+    max-width: 100%;
+  }
+
+  .dag-panel {
+    font-size: 11px;
+  }
+
+  #stress-btn {
+    display: none;
+  }
+
+  .chat-input-area {
+    padding: 8px 10px;
+  }
+
+  #chat-input {
+    font-size: 16px; /* prevents iOS zoom on focus */
+  }
 }

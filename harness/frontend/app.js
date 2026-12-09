@@ -11,6 +11,11 @@ const state = {
   logEventSource: null,
   logLevelFilter: "INFO",
   conversationId: null,
+  inWorkflow: false,
+  dagSteps: [],
+  dagCompleted: new Set(),
+  dagActive: null,
+  dagBlocked: null,
 };
 
 // --- DOM refs (cached after DOMContentLoaded) ---
@@ -46,6 +51,8 @@ function cacheDOM() {
     tdaView: document.getElementById("tda-view"),
     tdaClusters: document.getElementById("tda-clusters"),
     tdaBettiBar: document.getElementById("tda-betti-bar"),
+    dagPanel: document.getElementById("dag-panel"),
+    dagContainer: document.getElementById("dag-container"),
   };
 }
 
@@ -320,6 +327,94 @@ function renderBlocked(el, content, extra) {
   `;
 }
 
+function appendConfirmPrompt(question, options) {
+  const wasNearBottom = shouldAutoScroll();
+  const el = document.createElement("div");
+  el.className = "msg msg-confirm";
+
+  const qEl = document.createElement("div");
+  qEl.className = "confirm-question";
+  qEl.textContent = question;
+  el.appendChild(qEl);
+
+  const btnRow = document.createElement("div");
+  btnRow.className = "confirm-buttons";
+
+  for (const opt of options) {
+    const btn = document.createElement("button");
+    btn.className = "confirm-btn" + (opt.toLowerCase() === "no" ? " confirm-btn-deny" : "");
+    btn.textContent = opt;
+    btn.addEventListener("click", () => {
+      btnRow.querySelectorAll("button").forEach((b) => (b.disabled = true));
+      btn.classList.add("selected");
+      appendMessage("user", opt);
+      streamChat(opt);
+    });
+    btnRow.appendChild(btn);
+  }
+
+  el.appendChild(btnRow);
+  dom.messageList.appendChild(el);
+  if (wasNearBottom) requestAnimationFrame(scrollToBottom);
+  return el;
+}
+
+function appendSelectPrompt(question, options) {
+  const wasNearBottom = shouldAutoScroll();
+  const el = document.createElement("div");
+  el.className = "msg msg-confirm";
+
+  const qEl = document.createElement("div");
+  qEl.className = "confirm-question";
+  qEl.textContent = question;
+  el.appendChild(qEl);
+
+  const selectRow = document.createElement("div");
+  selectRow.className = "select-row";
+
+  const select = document.createElement("select");
+  select.className = "select-dropdown";
+  const placeholder = document.createElement("option");
+  placeholder.value = "";
+  placeholder.textContent = "— Choose —";
+  placeholder.disabled = true;
+  placeholder.selected = true;
+  select.appendChild(placeholder);
+
+  for (const opt of options) {
+    const o = document.createElement("option");
+    o.value = opt;
+    o.textContent = opt;
+    select.appendChild(o);
+  }
+
+  const goBtn = document.createElement("button");
+  goBtn.className = "confirm-btn";
+  goBtn.textContent = "Select";
+  goBtn.disabled = true;
+
+  select.addEventListener("change", () => {
+    goBtn.disabled = !select.value;
+  });
+
+  goBtn.addEventListener("click", () => {
+    const chosen = select.value;
+    if (!chosen) return;
+    select.disabled = true;
+    goBtn.disabled = true;
+    goBtn.classList.add("selected");
+    appendMessage("user", chosen);
+    streamChat(chosen);
+  });
+
+  selectRow.appendChild(select);
+  selectRow.appendChild(goBtn);
+  el.appendChild(selectRow);
+  dom.messageList.appendChild(el);
+  if (wasNearBottom) requestAnimationFrame(scrollToBottom);
+  return el;
+}
+
 function esc(s) {
   const d = document.createElement("div");
   d.textContent = String(s);
@@ -333,19 +428,23 @@ function truncate(s, max) {
 
 // --- Thinking indicator ---
 
-function showThinking(iteration) {
+function showThinking(iteration, stepLabel) {
   let el = document.getElementById("thinking-indicator");
   if (!el) {
     el = document.createElement("div");
     el.id = "thinking-indicator";
     el.className = "thinking-indicator";
-    dom.messageList.appendChild(el);
   }
+  // Always move to the end of the message list
+  dom.messageList.appendChild(el);
+  const label = stepLabel
+    ? stepLabel
+    : `Thinking${iteration > 1 ? ` (step ${iteration})` : ""}...`;
   el.innerHTML = `
     <div class="thinking-dots"><span></span><span></span><span></span></div>
-    Thinking${iteration > 1 ? ` (step ${iteration})` : ""}...
+    ${label}
   `;
-  if (shouldAutoScroll()) requestAnimationFrame(scrollToBottom);
+  requestAnimationFrame(scrollToBottom);
 }
 
 function hideThinking() {
@@ -374,7 +473,18 @@ function parseSSEEvent(text) {
   }
 }
 
-async function streamChat(prompt) {
+function expireOldPrompts() {
+  for (const el of dom.messageList.querySelectorAll(".msg-confirm:not(.expired)")) {
+    const hasSelected = el.querySelector(".selected");
+    if (!hasSelected) {
+      el.classList.add("expired");
+      el.querySelectorAll("button, select").forEach((b) => (b.disabled = true));
+    }
+  }
+}
+
+async function streamChat(prompt, imageDataUrl = null) {
+  expireOldPrompts();
   _streamingEl = null;
   state.isStreaming = true;
   setStreamingUI(true);
@@ -382,13 +492,16 @@ async function streamChat(prompt) {
   const abortController = new AbortController();
   state.abortController = abortController;
 
+  const body = { prompt, conversation_id: state.conversationId };
+  if (imageDataUrl) body.image = imageDataUrl;
+
   let response;
   try {
     response = await fetch(`${API_BASE}/agent/chat`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       credentials: "include",
-      body: JSON.stringify({ prompt, conversation_id: state.conversationId }),
+      body: JSON.stringify(body),
       signal: abortController.signal,
     });
   } catch (e) {
@@ -438,6 +551,7 @@ async function streamChat(prompt) {
       appendMessage("system", `Stream error: ${e.message}`);
     }
   } finally {
+    state.inWorkflow = false;
     hideThinking();
     state.isStreaming = false;
     state.abortController = null;
@@ -455,9 +569,11 @@ let _streamingEl = null;
 const EVENT_HANDLERS = {
   conversation_started: (d) => {
     state.conversationId = d.conversation_id;
+    dagReset();
   },
   thinking: (d) => showThinking(d.iteration),
   token: (d) => {
+    state.inWorkflow = false;
     hideThinking();
     if (!_streamingEl) {
       _streamingEl = appendMessage("assistant", "");
@@ -467,32 +583,35 @@ const EVENT_HANDLERS = {
     if (wasNearBottom) requestAnimationFrame(scrollToBottom);
   },
   tool_call: (d) => {
-    hideThinking();
     _streamingEl = null;
-    appendMessage("tool_call", d.tool, { args: d.args });
+    showThinking(0, `Running ${d.tool}...`);
   },
   tool_pending: (d) => {
     hideThinking();
     _streamingEl = null;
     handleToolPending(d);
   },
-  tool_result: (d) =>
-    appendMessage("tool_result", d.tool, { result: d.result }),
+  tool_result: (d) => {
+    showThinking(0, "Processing...");
+  },
   tool_confirmed: (d) => handleToolConfirmed(d),
   tool_denied: (d) => handleToolDenied(d),
   eval: (d) => {
     loadEvalResults();
   },
   response: (d) => {
+    state.inWorkflow = false;
     hideThinking();
     _streamingEl = null;
   },
   error: (d) => {
+    state.inWorkflow = false;
     hideThinking();
     _streamingEl = null;
     appendMessage("tool_error", d.error, { tool: d.tool });
   },
   blocked: (d) => {
+    state.inWorkflow = false;
     hideThinking();
     _streamingEl = null;
     appendMessage("blocked", d.reason, {
@@ -500,6 +619,33 @@ const EVENT_HANDLERS = {
       tool: d.tool,
       category: d.category,
     });
+    dagHandleBlocked();
+  },
+  workflow_plan: (d) => {
+    dagHandlePlan(d.steps || [], d.completed || []);
+  },
+  workflow_step: (d) => {
+    if (d.status === "running") {
+      state.inWorkflow = true;
+      showThinking(0, `Running ${d.step}...`);
+      dagHandleToolRunning(d.step);
+    } else if (d.status === "completed") {
+      dagHandleToolCompleted(d.step);
+    }
+  },
+  confirm_prompt: (d) => {
+    state.inWorkflow = false;
+    hideThinking();
+    _streamingEl = null;
+    appendConfirmPrompt(d.question, d.options || ["Yes", "No"]);
+    dagHandleAskUser();
+  },
+  select_prompt: (d) => {
+    state.inWorkflow = false;
+    hideThinking();
+    _streamingEl = null;
+    appendSelectPrompt(d.question, d.options || []);
+    dagHandleAskUser();
   },
   eval_retry: (d) => appendMessage("system", `Retrying ${d.tool}: ${d.reason}`),
 };
@@ -612,6 +758,14 @@ function handleToolDenied(data) {
 // --- Chat input handling ---
 
 function setStreamingUI(streaming) {
+  const inputArea = document.querySelector(".chat-input-area");
+  if (inputArea) {
+    inputArea.style.display = streaming ? "none" : "";
+  }
+  const imagePreview = document.getElementById("image-preview");
+  if (imagePreview && streaming) {
+    imagePreview.classList.add("hidden");
+  }
   dom.sendBtn.disabled = streaming;
   dom.chatInput.disabled = streaming;
   if (!streaming) dom.chatInput.focus();
@@ -624,15 +778,48 @@ function handleInputKeydown(e) {
   }
 }
 
+let _pendingImage = null;
+
+function handleImageSelect(event) {
+  const file = event.target.files[0];
+  if (!file) return;
+
+  const reader = new FileReader();
+  reader.onload = (e) => {
+    _pendingImage = { data: e.target.result, name: file.name, type: file.type };
+    handleSend();
+  };
+  reader.readAsDataURL(file);
+  event.target.value = "";
+}
+
+function removeImagePreview() {
+  _pendingImage = null;
+  document.getElementById("image-preview").classList.add("hidden");
+}
+
 function handleSend() {
   const text = dom.chatInput.value.trim();
-  if (!text || state.isStreaming) return;
+  if ((!text && !_pendingImage) || state.isStreaming) return;
 
   _userScrolledAway = false;
   dom.chatInput.value = "";
   dom.chatInput.style.height = "auto";
-  appendMessage("user", text);
-  streamChat(text);
+
+  if (_pendingImage) {
+    const imgEl = document.createElement("img");
+    imgEl.src = _pendingImage.data;
+    imgEl.style.maxHeight = "120px";
+    imgEl.style.borderRadius = "4px";
+    const userMsg = appendMessage("user", text || "");
+    if (userMsg) userMsg.appendChild(imgEl);
+
+    streamChat(text || "Uploaded an image", _pendingImage.data);
+    removeImagePreview();
+  } else {
+    appendMessage("user", text);
+    streamChat(text);
+  }
 }
 
 // Auto-resize textarea
@@ -935,6 +1122,175 @@ function renderClusters(nodes, edges) {
 
     container.appendChild(group);
   }
+}
+
+// --- DAG Panel ---
+
+function toggleDagPanel() {
+  const panel = document.getElementById("dag-panel");
+  if (panel) panel.classList.toggle("collapsed");
+}
+
+function classifyDagStep(step) {
+  const s = step.trim();
+  if (s.startsWith("TOOL:")) return "tool";
+  if (s.startsWith("ASK USER:")) return "ask";
+  if (s.startsWith("EXTRACT:")) return "extract";
+  if (s.startsWith("BRANCH:")) return "branch";
+  if (s.startsWith("RESPOND:")) return "respond";
+  if (s.startsWith("  NOT FOUND") || s.startsWith("  FOUND")) return "sub";
+  return "tool";
+}
+
+function dagStepLabel(step) {
+  const s = step.trim();
+  if (s.startsWith("TOOL:")) {
+    const afterTool = s.slice(5).trim();
+    const name = afterTool.split("—")[0].trim();
+    return name;
+  }
+  if (s.startsWith("ASK USER:")) return "ASK USER";
+  if (s.startsWith("EXTRACT:")) return "EXTRACT";
+  if (s.startsWith("BRANCH:")) return "BRANCH";
+  if (s.startsWith("RESPOND:")) return "RESPOND";
+  if (s.startsWith("  NOT FOUND")) return "NOT FOUND";
+  if (s.startsWith("  FOUND")) return "FOUND";
+  return s.slice(0, 20);
+}
+
+function dagStepToolName(step) {
+  const s = step.trim();
+  if (s.startsWith("TOOL:")) {
+    return s.slice(5).split("—")[0].trim().toLowerCase();
+  }
+  return null;
+}
+
+function renderDag() {
+  const panel = document.getElementById("dag-panel");
+  const container = document.getElementById("dag-container");
+  if (!panel || !container) return;
+
+  if (!state.dagSteps || state.dagSteps.length === 0) {
+    panel.classList.add("hidden");
+    return;
+  }
+
+  panel.classList.remove("hidden");
+  container.innerHTML = "";
+
+  for (let i = 0; i < state.dagSteps.length; i++) {
+    const step = state.dagSteps[i];
+    const stepType = classifyDagStep(step);
+    const label = dagStepLabel(step);
+    const idx = i;
+
+    if (i > 0) {
+      const arrow = document.createElement("div");
+      arrow.className = "dag-arrow";
+      if (state.dagCompleted.has(i - 1)) arrow.classList.add("dag-arrow-done");
+      arrow.textContent = "→";
+      container.appendChild(arrow);
+    }
+
+    const node = document.createElement("div");
+    node.className = "dag-node";
+
+    const box = document.createElement("div");
+    box.className = `dag-node-box dag-type-${stepType}`;
+    box.textContent = label;
+    box.title = step;
+
+    if (state.dagCompleted.has(idx)) {
+      box.classList.add("dag-completed");
+    } else if (state.dagActive === idx) {
+      box.classList.add("dag-active");
+    } else if (state.dagBlocked === idx) {
+      box.classList.add("dag-blocked");
+    }
+
+    node.appendChild(box);
+
+    const sublabel = document.createElement("div");
+    sublabel.className = "dag-node-label";
+    sublabel.textContent = stepType;
+    node.appendChild(sublabel);
+
+    container.appendChild(node);
+  }
+}
+
+function dagHandlePlan(steps, completed) {
+  state.dagSteps = steps;
+  state.dagCompleted = new Set(completed || []);
+  state.dagActive = null;
+  state.dagBlocked = null;
+  renderDag();
+}
+
+function dagHandleToolRunning(toolName) {
+  if (!state.dagSteps.length) return;
+  const tl = toolName.toLowerCase();
+  for (let i = 0; i < state.dagSteps.length; i++) {
+    const st = dagStepToolName(state.dagSteps[i]);
+    if (st === tl && !state.dagCompleted.has(i)) {
+      state.dagActive = i;
+      renderDag();
+      return;
+    }
+  }
+}
+
+function dagHandleToolCompleted(toolName) {
+  if (!state.dagSteps.length) return;
+  const tl = toolName.toLowerCase();
+  for (let i = 0; i < state.dagSteps.length; i++) {
+    const st = dagStepToolName(state.dagSteps[i]);
+    if (st === tl && !state.dagCompleted.has(i)) {
+      state.dagCompleted.add(i);
+      if (state.dagActive === i) state.dagActive = null;
+      renderDag();
+      return;
+    }
+  }
+}
+
+function dagHandleAskUser() {
+  if (!state.dagSteps.length) return;
+  for (let i = 0; i < state.dagSteps.length; i++) {
+    const s = state.dagSteps[i].trim();
+    if (s.startsWith("ASK USER:") && !state.dagCompleted.has(i)) {
+      state.dagCompleted.add(i);
+      state.dagActive = null;
+      renderDag();
+      return;
+    }
+  }
+}
+
+function dagHandleBlocked() {
+  if (!state.dagSteps.length) return;
+  if (state.dagActive != null) {
+    state.dagBlocked = state.dagActive;
+    state.dagActive = null;
+  } else {
+    for (let i = 0; i < state.dagSteps.length; i++) {
+      if (!state.dagCompleted.has(i)) {
+        state.dagBlocked = i;
+        break;
+      }
+    }
+  }
+  renderDag();
+}
+
+function dagReset() {
+  state.dagSteps = [];
+  state.dagCompleted = new Set();
+  state.dagActive = null;
+  state.dagBlocked = null;
+  const panel = document.getElementById("dag-panel");
+  if (panel) panel.classList.add("hidden");
 }
 
 // --- Redis Panel ---

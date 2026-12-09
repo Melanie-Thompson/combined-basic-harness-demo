@@ -1,0 +1,26 @@
+{
+  "name": "service_user_lookup",
+  "description": "Find a service user by name or room number. Returns their details including budget and spending.",
+  "inputSchema": {
+    "type": "object",
+    "properties": {
+      "query": {
+        "type": "string",
+        "description": "Service user's name, partial name, or room number — e.g. 'Margaret', 'room 12', 'Smith'"
+      }
+    },
+    "required": ["query"]
+  },
+  "kind": "fetch",
+  "placement": "remote",
+  "capabilities": [
+    {
+      "kind": "network",
+      "target": "localhost:8001"
+    }
+  ],
+  "tunnel": {
+    "base_url": "http://localhost:8001",
+    "allowed_hosts": ["localhost"]
+  }
+}
