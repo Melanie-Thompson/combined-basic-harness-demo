@@ -1869,23 +1869,49 @@ input.dev-otp-code {
   }
 
   .chat-header {
-    padding: 8px 12px;
+    padding: 10px 14px;
   }
 
   .chat-header h2 {
-    font-size: 14px;
+    font-size: 18px;
   }
 
   .message-list {
-    padding: 10px;
+    padding: 12px;
   }
 
   .msg {
     max-width: 100%;
+    font-size: 16px;
+    line-height: 1.6;
+    padding: 10px 14px;
+  }
+
+  .msg-system {
+    font-size: 14px;
+  }
+
+  .msg-confirm {
+    font-size: 16px;
+    max-width: 100%;
+  }
+
+  .confirm-btn {
+    font-size: 16px;
+    padding: 10px 20px;
+  }
+
+  .select-dropdown {
+    font-size: 16px;
+    padding: 8px;
+  }
+
+  .thinking-indicator {
+    font-size: 15px;
   }
 
   .dag-panel {
-    font-size: 11px;
+    font-size: 13px;
   }
 
   #stress-btn {
@@ -1893,10 +1919,15 @@ input.dev-otp-code {
   }
 
   .chat-input-area {
-    padding: 8px 10px;
+    padding: 10px 12px;
   }
 
   #chat-input {
-    font-size: 16px; /* prevents iOS zoom on focus */
+    font-size: 16px;
+  }
+
+  .send-btn {
+    font-size: 16px;
+    padding: 8px 16px;
   }
 }
